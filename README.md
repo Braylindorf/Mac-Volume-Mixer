@@ -2,7 +2,7 @@
 
 A lightweight, native per-app volume mixer for macOS 27 that lives in your menu bar.
 
-Built exclusively with Apple frameworks—native Core Audio process taps and real Liquid Glass—with zero third-party dependencies, no kernel extensions, and no virtual audio drivers to install or select.
+Built exclusively with Apple frameworks (native Core Audio process taps and real Liquid Glass), with zero third-party dependencies, no kernel extensions, and no virtual audio drivers to install or select.
 
 <p align="center">
   <img src="docs/screenshot.png" alt="Volume Mixer panel on macOS 27" width="460" />
@@ -37,7 +37,7 @@ Built exclusively with Apple frameworks—native Core Audio process taps and rea
 4. Launch **Volume Mixer** from `/Applications` and click **Allow Audio Access** when prompted.
 
 > **Why does macOS ask for System Audio Recording permission?**
-> macOS gates Core Audio process taps behind the *System Audio Recording* privacy permission (`NSAudioCaptureUsageDescription`). Volume Mixer processes audio strictly locally in memory to apply volume, mute, and routing—nothing is ever recorded to disk or sent over the network.
+> macOS gates Core Audio process taps behind the *System Audio Recording* privacy permission (`NSAudioCaptureUsageDescription`). Volume Mixer processes audio strictly locally in memory to apply volume, mute, and routing. Nothing is ever recorded to disk or sent over the network.
 >
 > Because builds are ad-hoc signed, macOS ties the permission to each exact binary signature, so updating to a new release will prompt you to re-enable access in **System Settings → Privacy & Security → Screen & System Audio Recording**.
 
