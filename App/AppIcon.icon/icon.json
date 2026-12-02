@@ -1,0 +1,34 @@
+{
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.08627,0.16078,0.36863,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "knobs.svg",
+          "name" : "knobs"
+        }
+      ],
+      "specular" : true
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "levels.svg",
+          "name" : "levels"
+        },
+        {
+          "image-name" : "tracks.svg",
+          "name" : "tracks"
+        }
+      ]
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="groove" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#050914" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#0B1328" stop-opacity="0.46"/>
+    </linearGradient>
+    <linearGradient id="grooveRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+    </linearGradient>
+    <radialGradient id="ambientGlow" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#0B1328" stop-opacity="0.0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#ambientGlow)"/>
+  <rect x="381.0" y="257.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="625.0" y="257.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="381.0" y="341.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="625.0" y="341.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="376.0" y="425.0" width="28.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.28"/>
+  <rect x="620.0" y="425.0" width="28.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.28"/>
+  <rect x="381.0" y="509.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="625.0" y="509.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="381.0" y="593.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="625.0" y="593.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="381.0" y="677.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="625.0" y="677.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="381.0" y="761.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="625.0" y="761.0" width="18.0" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.14"/>
+  <rect x="225.0" y="204.0" width="86.0" height="616.0" rx="43.0" fill="url(#groove)" stroke="url(#grooveRim)" stroke-width="3"/>
+  <rect x="469.0" y="204.0" width="86.0" height="616.0" rx="43.0" fill="url(#groove)" stroke="url(#grooveRim)" stroke-width="3"/>
+  <rect x="713.0" y="204.0" width="86.0" height="616.0" rx="43.0" fill="url(#groove)" stroke="url(#grooveRim)" stroke-width="3"/>
+</svg>

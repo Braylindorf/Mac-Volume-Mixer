@@ -1,0 +1,25 @@
+# Build & packaging outputs
+.build/
+.build-*/
+dist/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+
+# macOS & tooling artifacts
+.DS_Store
+*.profraw
+*.log
+*.mov
+
+# Local / private files
+AGENTS.md
+CLAUDE.md
+.claude/
+.cursor/
+.t3/
+.env
+.env.*
