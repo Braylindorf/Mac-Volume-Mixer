@@ -25,6 +25,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     private let onTogglePanel: @MainActor () -> Void
 
     private var isStopped = false
+    private var isShowingContextMenu = false
     private var scrollMonitor: Any?
 
     private lazy var contextMenu: NSMenu = buildContextMenu()
@@ -68,6 +69,9 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     // MARK: - Expanded Interface Session
 
     func statusItem(_ statusItem: NSStatusItem, didBegin expandedInterfaceSession: NSStatusItemExpandedInterfaceSession) {
+        // Opening the menu starts a session of its own, which keeps the item highlighted.
+        // Taking it for another click would cancel it, and the menu closes with its session.
+        guard !isShowingContextMenu else { return }
         if isContextClick(NSApp.currentEvent) {
             expandedInterfaceSession.cancel()
             onClosePanel()
@@ -163,19 +167,16 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
         host.refreshLaunchAtLoginStatus()
         launchAtLoginMenuItem?.state = host.launchAtLogin ? .on : .off
 
+        isShowingContextMenu = true
         statusItem.menu = contextMenu
-        button.performClick(nil)
+        button.performClick(nil) // returns once the menu has closed
         statusItem.menu = nil
+        isShowingContextMenu = false
     }
 
     func menuWillOpen(_ menu: NSMenu) {
         host.refreshLaunchAtLoginStatus()
         launchAtLoginMenuItem?.state = host.launchAtLogin ? .on : .off
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        // Clear menu immediately so normal left-clicks continue to trigger handleStatusItemClick.
-        statusItem.menu = nil
     }
 
     @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
