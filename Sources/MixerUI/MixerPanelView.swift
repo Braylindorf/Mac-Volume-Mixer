@@ -76,7 +76,7 @@ public struct MixerPanelView: View {
                 case .keyDown:
                     // Escape closes an expanded device list before dismissing the panel.
                     if e.keyCode == 53,
-                       e.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
+                       e.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
                        store.showsDevices {
                         withAnimation(Motion(reduce: store.reduceMotion).morph) { store.showsDevices = false }
                         return true

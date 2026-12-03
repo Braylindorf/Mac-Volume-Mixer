@@ -58,13 +58,16 @@ final class MixerPanel: NSPanel {
         onCancelOperation?()
     }
 
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53,
-           event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+    /// Escape is taken here rather than in `keyDown`: a focused SwiftUI slider keeps the key
+    /// from ever reaching the window's. Event monitors run first, so the UI's still closes an
+    /// expanded device list, and an open menu's tracking loop never sends it here.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53,
+           event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) {
             cancelOperation(nil)
             return
         }
-        super.keyDown(with: event)
+        super.sendEvent(event)
     }
 }
 

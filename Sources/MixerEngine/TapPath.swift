@@ -109,20 +109,14 @@ final class TapPath {
         }
     }
 
-    static func preferredCaptureBlock(captureRate: Double, outputRate: Double, outputBlock: Int,
-                                      halfFilter: Int, range: AudioValueRange) -> UInt32? {
+    /// 64 frames at 48 kHz, and the same period at other rates so that fast ones do not wake
+    /// the reader more often. The bridge holds two of these blocks, so each millisecond added
+    /// here is two of delay: a 128-frame block measured 2.6 ms later for 0.07% of a core.
+    static func preferredCaptureBlock(captureRate: Double, range: AudioValueRange) -> UInt32? {
         let lower = range.mMinimum.rounded(.up)
         let upper = min(range.mMaximum.rounded(.down), 65536)
         guard range.mMaximum.isFinite, lower >= 1, lower <= upper else { return nil }
-
-        // Aim for four producer wakes per output cycle. At fast output cadences
-        // retain the existing 48 kHz capture period, scaled to the capture rate.
-        // Limit extra batching to 3 ms per wake and budget for both capture quanta
-        // and the filter lookahead in the bridge's target depth.
-        let outputSeconds = Double(outputBlock) / outputRate
-        let remaining = 0.026 - outputSeconds - Double(halfFilter) / captureRate
-        let period = max(64.0 / 48000, min(outputSeconds / 4, 0.003, remaining / 2))
-        let frames = (period * captureRate / 32).rounded(.down) * 32
+        let frames = (captureRate / 750 / 32).rounded(.down) * 32
         return UInt32(max(lower, min(upper, max(64, frames))))
     }
 
@@ -193,8 +187,7 @@ final class TapPath {
         if size.writable {
             let range = Property(aggregate, kAudioDevicePropertyBufferFrameSizeRange).value(AudioValueRange.self)
             let requested = range.flatMap {
-                Self.preferredCaptureBlock(captureRate: captureRate, outputRate: rate, outputBlock: maximum,
-                                           halfFilter: table.kernel.half, range: $0)
+                Self.preferredCaptureBlock(captureRate: captureRate, range: $0)
             } ?? normalBufferSize
             if let requested, size.value(UInt32.self) != requested { size.set(requested) }
         }

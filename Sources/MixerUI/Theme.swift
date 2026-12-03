@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import MixerKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Shared measurements, colors and motion for the panel. One place, so every row, card and
 /// control agrees on the same grid.
@@ -102,14 +103,23 @@ extension OutputDevice {
         guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 1 else { return "laptopcomputer" }
         var bytes = [CChar](repeating: 0, count: size)
         guard sysctlbyname("hw.model", &bytes, &size, nil, 0) == 0 else { return "laptopcomputer" }
-        let model = String(decoding: bytes.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self).lowercased()
-        if model.hasPrefix("macbook") { return "laptopcomputer" }
-        if model.hasPrefix("macmini") { return "macmini" }
-        if model.hasPrefix("macstudio") { return "macstudio" }
-        if model.hasPrefix("macpro") { return "macpro.gen3" }
-        if model.hasPrefix("imac") { return "desktopcomputer" }
-        return "speaker.wave.2"
+        return builtInSpeakerSymbol(model: String(decoding: bytes.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self))
     }()
+
+    /// Model codes stopped naming the family with M2 ("Mac14,2" is a MacBook Air), so ask the
+    /// system's own type for the code.
+    static func builtInSpeakerSymbol(model: String) -> String {
+        guard let type = UTType(tag: model, tagClass: UTTagClass(rawValue: "com.apple.device-model-code"), conformingTo: nil) else {
+            return "speaker.wave.2"
+        }
+        let families = Set(type.supertypes.map(\.identifier)).union([type.identifier])
+        if families.contains("com.apple.mac.laptop") { return "laptopcomputer" }
+        if families.contains("com.apple.macmini") { return "macmini" }
+        if families.contains("com.apple.macstudio") { return "macstudio" }
+        if families.contains("com.apple.macpro") { return "macpro.gen3" }
+        if families.contains("com.apple.imac") { return "desktopcomputer" }
+        return "speaker.wave.2"
+    }
 
     var symbolName: String {
         switch kind {

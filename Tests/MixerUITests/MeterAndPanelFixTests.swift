@@ -44,6 +44,16 @@ import Testing
         #expect(!store.showsDevices)
     }
 
+    /// Codes from before and after Apple dropped the family name from them.
+    @Test(arguments: [("MacBookPro18,3", "laptopcomputer"), ("Mac14,2", "laptopcomputer"), ("Mac16,1", "laptopcomputer"),
+                      ("Macmini9,1", "macmini"), ("Mac16,10", "macmini"), ("Mac13,1", "macstudio"), ("Mac15,14", "macstudio"),
+                      ("Mac14,8", "macpro.gen3"), ("iMac21,1", "desktopcomputer"), ("Mac16,3", "desktopcomputer"),
+                      ("Mac99,9", "speaker.wave.2")])
+    func builtInSpeakerShowsTheMacItIsIn(model: String, symbol: String) {
+        #expect(OutputDevice.builtInSpeakerSymbol(model: model) == symbol)
+        #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil)
+    }
+
     @Test func systemSoundsGetsDedicatedIcon() {
         let generic = AppIconCache.icon(for: nil)
         let systemSounds = AppIconCache.icon(for: nil, sourceID: "com.apple.audio.SystemSoundServer")

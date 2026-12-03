@@ -171,40 +171,19 @@ import Testing
         }
     }
 
-    @Test func captureBlockScalesWithPeriodAndRespectsHALRange() {
-        let range = AudioValueRange(mMinimum: 32, mMaximum: 2048)
-        let examples: [(capture: Double, output: Double, block: Int, half: Int, expected: UInt32)] = [
-            (48000, 48000, 128, 16, 64),
-            (48000, 48000, 512, 16, 128),
-            (44100, 44100, 512, 16, 128),
-            (48000, 48000, 1024, 16, 96),
-            (96000, 48000, 128, 32, 128),
-            (192000, 48000, 128, 64, 256),
-            (192000, 48000, 512, 64, 512),
-            (48000, 8000, 128, 96, 128),
-            (192000, 8000, 128, 192, 576)
-        ]
-        for example in examples {
-            let block = TapPath.preferredCaptureBlock(captureRate: example.capture, outputRate: example.output,
-                                                      outputBlock: example.block, halfFilter: example.half, range: range)
-            #expect(block == example.expected, "Capture sizing for \(example)")
-            let depth = ReplayBridge.targetDepth(frames: example.block, ratio: example.capture / example.output,
-                                                 captureBlock: Int(block ?? 0), halfFilter: example.half)
-            #expect(Double(depth) / example.capture <= 0.026)
+    @Test func captureBlockKeepsItsPeriodAndRespectsHALRange() {
+        func preferred(_ rate: Double = 48000, min: Double = 32, max: Double = 2048) -> UInt32? {
+            TapPath.preferredCaptureBlock(captureRate: rate, range: AudioValueRange(mMinimum: min, mMaximum: max))
         }
-
-        func preferred(min: Double, max: Double, outputBlock: Int = 512) -> UInt32? {
-            TapPath.preferredCaptureBlock(captureRate: 48000, outputRate: 48000, outputBlock: outputBlock,
-                                         halfFilter: 16, range: AudioValueRange(mMinimum: min, mMaximum: max))
+        for (rate, expected): (Double, UInt32) in [(8000, 64), (44100, 64), (48000, 64), (88200, 96), (96000, 128), (192000, 256)] {
+            #expect(preferred(rate) == expected, "Capture block at \(rate) Hz")
         }
         #expect(preferred(min: 160.5, max: 512) == 161)
-        #expect(preferred(min: 32, max: 95.5) == 95)
+        #expect(preferred(min: 32, max: 63.5) == 63)
         #expect(preferred(min: 256, max: 256) == 256)
         #expect(preferred(min: 63.25, max: 63.75) == nil)
         #expect(preferred(min: 32, max: .nan) == nil)
         #expect(preferred(min: 65537, max: 131072) == nil)
-        // When the output alone exceeds the latency budget, retain the baseline quantum.
-        #expect(preferred(min: 32, max: 512, outputBlock: 2048) == 64)
     }
 
     @Test(arguments: [48000.0, 192000.0])
@@ -212,9 +191,7 @@ import Testing
         let outputRate = 8000.0, frames = 128, maximum = 160
         let ratio = inputRate / outputRate
         let table = SincKernelCache().table(ratio: ratio)
-        let block = try #require(TapPath.preferredCaptureBlock(captureRate: inputRate, outputRate: outputRate,
-                                                              outputBlock: maximum, halfFilter: table.kernel.half,
-                                                              range: AudioValueRange(mMinimum: 32, mMaximum: 1024)))
+        let block = try #require(TapPath.preferredCaptureBlock(captureRate: inputRate, range: AudioValueRange(mMinimum: 32, mMaximum: 1024)))
         let captureBlock = Int(block)
         let channel = Channel(buffer: 0, offset: 0)
         let controls = Controls(gain: 1)

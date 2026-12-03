@@ -319,8 +319,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
 
         // Clicks inside our own app outside the panel/status item.
-        // Escape flows through the normal event chain so sub-views (the inline device picker)
-        // and open NSMenus handle it before MixerPanel.cancelOperation dismisses the panel.
+        // Escape is not handled here: the inline device picker and open NSMenus get it before
+        // MixerPanel.sendEvent dismisses the panel.
         localEventMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] event in
