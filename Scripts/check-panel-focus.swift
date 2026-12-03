@@ -87,7 +87,8 @@ enum PanelFocusCheck {
         }
         precondition(panel.frame.height > collapsed, "Device list did not open")
         await key(53, "\u{1B}", windowNumber: panel.windowNumber)
-        for _ in 0..<8 { await settle() } // the window shrinks once the animation has finished
+        // The window shrinks some time after the animation has finished.
+        for _ in 0..<25 where controller.isOpen && panel.frame.height != collapsed { await settle() }
         precondition(controller.isOpen && panel.frame.height == collapsed, "Escape must close the device list before the panel")
         await key(53, "\u{1B}", windowNumber: panel.windowNumber)
         precondition(!controller.isOpen && !panel.isKeyWindow, "Escape did not release focus")
