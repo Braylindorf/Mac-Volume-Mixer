@@ -57,6 +57,18 @@ final class MixerPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) {
         onCancelOperation?()
     }
+
+    /// Escape is taken here rather than in `keyDown`: a focused SwiftUI slider keeps the key
+    /// from ever reaching the window's. Event monitors run first, so the UI's still closes an
+    /// expanded device list, and an open menu's tracking loop never sends it here.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53,
+           event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) {
+            cancelOperation(nil)
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 /// `NSHostingView` subclass that notifies `PanelController` whenever SwiftUI's intrinsic

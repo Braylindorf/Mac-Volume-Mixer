@@ -13,6 +13,11 @@ struct AudioRing: ~Copyable {
     let written = Atomic<Int>(0)
     let released = Atomic<Int>(0)
     let overruns = Atomic<Int>(0)
+    /// Every published frame from here on is digital silence. Int.max while there is signal,
+    /// and until a producer says otherwise. Written before `written` is released, so a
+    /// consumer that has acquired `written` reads a value at least that new. A newer one is
+    /// Int.max or a later frame, which only sends the consumer to the full convolution.
+    let silentFrom = Atomic<Int>(Int.max)
 
     init(minimum: Int) {
         capacity = 1 << (Int.bitWidth - (minimum - 1).leadingZeroBitCount)
@@ -37,6 +42,15 @@ struct AudioRing: ~Copyable {
         // Both halves fit in the allocation, so index + capacity fits in Int.
         samples[index &+ capacity] = sample
     }
+
+    /// Publish a written block. `bits` is the OR of its sample bit patterns, so −0 is silence
+    /// and a NaN or denormal is not. Stores `silentFrom` only when sound starts or stops.
+    @inline(__always) func publish(from start: Int, to end: Int, bits: SIMD2<UInt32>) {
+        let silent = (bits.x | bits.y) << 1 == 0
+        let since = silentFrom.load(ordering: .relaxed)
+        if silent != (since != .max) { silentFrom.store(silent ? start : .max, ordering: .relaxed) }
+        written.store(end, ordering: .releasing)
+    }
 }
 
 /// Low-pass the batch-quantized depth before adjusting the read rate. A stable clock
@@ -51,43 +65,21 @@ struct DriftController {
     }
 }
 
-/// Blackman-windowed sinc, scaled in width and cutoff for downsampling. Coefficients
-/// are normalized and prepared off the IO threads. A phase step is <1/2048 sample.
-struct SincKernel: ~Copyable {
-    let phases = 2048
+/// Nonowning, immutable view of a coefficient table. The bridge retains its owner
+/// separately, so convolution only touches scalars and raw sample memory.
+struct SincKernel: BitwiseCopyable {
+    static var phases: Int { 2048 }
     let half: Int
-    private let taps: Int
+    let taps: Int
     let fullBand: Bool
-    let coefficients: UnsafeMutablePointer<Float>
-
-    init(ratio: Double) {
-        fullBand = ratio <= 1
-        half = 16 * Int(ceil(max(1, ratio)))
-        taps = half * 2
-        coefficients = .allocate(capacity: taps * phases)
-        let cutoff = ratio > 1 ? 0.96 / ratio : 1
-        for phase in 0..<phases {
-            let row = coefficients + phase * taps
-            var sum = 0.0
-            for tap in 0..<taps {
-                let x = Double(tap - half + 1) - Double(phase) / Double(phases)
-                let a = Double.pi * x / Double(half)
-                let window = 0.42 + 0.5 * cos(a) + 0.08 * cos(2 * a)
-                let value = window * (x == 0 ? cutoff : sin(.pi * cutoff * x) / (.pi * x))
-                row[tap] = Float(value)
-                sum += value
-            }
-            for tap in 0..<taps { row[tap] /= Float(sum) }
-        }
-    }
-    deinit { coefficients.deallocate() }
+    let coefficients: UnsafePointer<Float>
 
     @inline(__always) func sample(_ ring: borrowing AudioRing, position: Double) -> StereoFrame {
         let whole = position.rounded(.towardZero)
         let frame = Int(whole)
         // A valid position is nonnegative, so the fraction scaled by 2048 is in
         // [0, 2048). The SIMD truncating conversion needs no second range check.
-        let phase = Int(simd_long(SIMD2((position - whole) * Double(phases), 0)).x)
+        let phase = Int(simd_long(SIMD2((position - whole) * Double(Self.phases), 0)).x)
         let mask = ring.capacity &- 1 // capacity is positive.
         if fullBand && phase == 0 { return ring.samples[frame & mask] }
         // Phase is in 0..<phases for a nonnegative position, and all rows fit.
@@ -109,6 +101,63 @@ struct SincKernel: ~Copyable {
         }
         let pairs = a + b
         return pairs.lowHalf + pairs.highHalf
+    }
+}
+
+/// Owns the normalized Blackman-windowed sinc coefficients off the IO threads.
+final class SincKernelTable {
+    private static let maximumHalfWidth = 192
+    let kernel: SincKernel
+
+    fileprivate init(quantizedRatio ratio: Double) {
+        let phases = SincKernel.phases
+        let fullBand = ratio <= 1
+        let idealHalf = 16 * ceil(max(1, ratio))
+        let half = Int(min(Double(Self.maximumHalfWidth), idealHalf))
+        let taps = half * 2
+        let coefficients = UnsafeMutablePointer<Float>.allocate(capacity: taps * phases)
+        // A shorter Blackman window widens the transition band. Move the cutoff
+        // inward when capped to limit aliasing, while retaining the low voice band.
+        let transitionLoss = 2.5 * max(0, 1 / Double(half) - 1 / (16 * max(1, ratio)))
+        let cutoff = fullBand ? 1 : max(0.35 / ratio, 0.96 / ratio - transitionLoss)
+        for phase in 0..<phases {
+            let row = coefficients + phase * taps
+            var sum = 0.0
+            for tap in 0..<taps {
+                let x = Double(tap - half + 1) - Double(phase) / Double(phases)
+                let a = Double.pi * x / Double(half)
+                let window = 0.42 + 0.5 * cos(a) + 0.08 * cos(2 * a)
+                let value = window * (x == 0 ? cutoff : sin(.pi * cutoff * x) / (.pi * x))
+                (row + tap).initialize(to: Float(value))
+                sum += value
+            }
+            for tap in 0..<taps { row[tap] /= Float(sum) }
+        }
+        kernel = SincKernel(half: half, taps: taps, fullBand: fullBand, coefficients: UnsafePointer(coefficients))
+    }
+
+    deinit { UnsafeMutablePointer(mutating: kernel.coefficients).deallocate() }
+}
+
+/// One cache per hardware session, used only on its serial control queue. Weak
+/// entries share active tables across replay paths without retaining idle DSP memory.
+final class SincKernelCache {
+    private struct Entry {
+        weak var table: SincKernelTable?
+    }
+
+    private static let ratioSteps = 65536.0
+    private var entries: [Int: Entry] = [:]
+
+    func table(ratio: Double) -> SincKernelTable {
+        // Upsampling and unity use identical full-band coefficients. Round
+        // downsampling ratios up so a bucket never raises the filter cutoff.
+        let key = Int(ceil(max(1, ratio) * Self.ratioSteps))
+        if let table = entries[key]?.table { return table }
+        entries = entries.filter { $0.value.table != nil }
+        let table = SincKernelTable(quantizedRatio: Double(key) / Self.ratioSteps)
+        entries[key] = Entry(table: table)
+        return table
     }
 }
 
@@ -136,6 +185,7 @@ struct ReplayBridge: ~Copyable {
     let captureDomain, outputDomain: UInt32
     let ring: AudioRing
     let kernel: SincKernel
+    private let kernelOwner: Unmanaged<SincKernelTable>
     let scratch: UnsafeMutablePointer<StereoFrame>
     let anchor = Atomic<UInt64>(0)
     let underruns = Atomic<Int>(0)
@@ -147,7 +197,7 @@ struct ReplayBridge: ~Copyable {
 
     init(state: UnsafeMutablePointer<RenderState>, inputL: Channel, inputR: Channel,
          inputRate: Double, outputRate: Double, captureBlock: Int, outputBlock: Int,
-         maxOutputFrames: Int, captureDomain: UInt32, outputDomain: UInt32) {
+         maxOutputFrames: Int, captureDomain: UInt32, outputDomain: UInt32, kernelTable: SincKernelTable) {
         self.state = state
         self.inputL = inputL
         self.inputR = inputR
@@ -159,15 +209,20 @@ struct ReplayBridge: ~Copyable {
         self.outputDomain = outputDomain
         self.maxOutputFrames = maxOutputFrames
         let ratio = inputRate / outputRate
-        kernel = SincKernel(ratio: ratio)
-        ring = AudioRing(minimum: 4 * (captureBlock + Int(ceil(Double(maxOutputFrames) * ratio)) + 2 * kernel.half))
+        kernelOwner = .passRetained(kernelTable)
+        kernel = kernelTable.kernel
+        ring = AudioRing(minimum: 4 * (captureBlock + Int(ceil(Double(maxOutputFrames) * ratio)) + kernel.taps))
         scratch = .allocate(capacity: maxOutputFrames)
         scratch.initialize(repeating: .zero, count: maxOutputFrames)
         var tb = mach_timebase_info_data_t()
         mach_timebase_info(&tb)
         ticksPerInputFrame = 1e9 / inputRate * Double(tb.denom) / Double(tb.numer)
     }
-    deinit { scratch.deallocate() }
+    // The control queue destroys the bridge after both IOProcs have stopped.
+    deinit {
+        scratch.deallocate()
+        kernelOwner.release()
+    }
 
     func statistics() -> ReplayStatistics {
         ReplayStatistics(inputRate: inputRate, outputRate: outputRate, captureBlock: captureBlock,
@@ -183,7 +238,10 @@ struct ReplayBridge: ~Copyable {
     }
 
     /// Return the capture host time of the first output sample, for probe diagnostics.
-    func pull(_ reader: inout BridgeReader, frames: Int, audible: Bool) -> UInt64 {
+    /// `discarded` promises that the render block multiplies this whole block by zero. It
+    /// still has to see whether the app is making sound, for which the nearest captured
+    /// frames do as well as interpolated ones.
+    func pull(_ reader: inout BridgeReader, frames: Int, audible: Bool, discarded: Bool = false) -> UInt64 {
         let end = ring.written.load(ordering: .acquiring)
         let losses = ring.overruns.load(ordering: .acquiring)
         let ratio = inputRate / outputRate
@@ -206,12 +264,27 @@ struct ReplayBridge: ~Copyable {
             if Int(start + Double(frames - 1) * step) + kernel.half < end {
                 var position = start
                 var fade = reader.fade
-                for i in 0..<frames {
-                    let sample = kernel.sample(ring, position: position)
-                    fade = audible ? min(1, fade + fadeStep) : 0
-                    // Passive data is metered, but the render block emits no output.
-                    scratch[i] = audible ? sample * fade : sample
-                    position += step
+                if Int(start) - kernel.half + 1 >= ring.silentFrom.load(ordering: .relaxed) {
+                    // Every frame under the filter is zero, so every result is too. The read
+                    // position, drift and fade move on exactly as if it had been computed.
+                    scratch.update(repeating: .zero, count: frames)
+                    fade = audible ? min(1, fade + Float(frames) * fadeStep) : 0
+                    position += Double(frames) * step
+                } else if discarded {
+                    let mask = ring.capacity &- 1
+                    for i in 0..<frames {
+                        scratch[i] = ring.samples[Int(position) & mask]
+                        position += step
+                    }
+                    fade = audible ? min(1, fade + Float(frames) * fadeStep) : 0
+                } else {
+                    for i in 0..<frames {
+                        let sample = kernel.sample(ring, position: position)
+                        fade = audible ? min(1, fade + fadeStep) : 0
+                        // Passive data is metered, but the render block emits no output.
+                        scratch[i] = audible ? sample * fade : sample
+                        position += step
+                    }
                 }
                 reader.fade = fade
                 reader.last = audible ? scratch[frames - 1] : .zero
@@ -266,20 +339,25 @@ let captureIOProc: AudioDeviceIOProc = { _, _, input, time, _, _, context in
     }
     bridge.pointee.blockedFrames = 0
     let end = start + frames
+    var bits = SIMD2<UInt32>.zero
     // The checked end bounds every frame in the block.
     if let nativeL = left.nativeFloat, let nativeR = right.nativeFloat {
         for i in 0..<frames {
-            bridge.pointee.ring.put(StereoFrame(nativeL.read(i), nativeR.read(i)), at: start &+ i)
+            let frame = StereoFrame(nativeL.read(i), nativeR.read(i))
+            bits |= SIMD2(frame.x.bitPattern, frame.y.bitPattern)
+            bridge.pointee.ring.put(frame, at: start &+ i)
         }
     } else {
         for i in 0..<frames {
-            bridge.pointee.ring.put(StereoFrame(left.read(i), right.read(i)), at: start &+ i)
+            let frame = StereoFrame(left.read(i), right.read(i))
+            bits |= SIMD2(frame.x.bitPattern, frame.y.bitPattern)
+            bridge.pointee.ring.put(frame, at: start &+ i)
         }
     }
     if time.pointee.mFlags.contains(.hostTimeValid) {
         bridge.pointee.anchor.store(time.pointee.mHostTime &- UInt64(Double(start) * bridge.pointee.ticksPerInputFrame), ordering: .relaxed)
     }
-    bridge.pointee.ring.written.store(end, ordering: .releasing)
+    bridge.pointee.ring.publish(from: start, to: end, bits: bits)
     return noErr
 }
 
@@ -292,8 +370,12 @@ let playbackIOProc: AudioDeviceIOProc = { _, _, _, _, output, outputTime, contex
         badLayout(state); return noErr
     }
     let mode = state.pointee.mode.load(ordering: .acquiring)
+    // One read of the gain decides both whether to resample and what to multiply by, so an
+    // unmute between the two cannot ramp up a block that was not resampled.
+    let gain = state.pointee.parameters.pointee.gain.load(ordering: .relaxed)
     var reader = b.pointee.reader
-    let origin = b.pointee.pull(&reader, frames: left.frames, audible: mode != 0)
+    let origin = b.pointee.pull(&reader, frames: left.frames, audible: mode != 0,
+                                discarded: mode != 0 && gain == 0 && state.pointee.ramp.isSilent)
     if reader.position != nil, !reader.flowing {
         // The ring is feeding the resampler, so a passive path may take over again.
         reader.flowing = true
@@ -306,5 +388,6 @@ let playbackIOProc: AudioDeviceIOProc = { _, _, _, _, output, outputTime, contex
     if origin != 0 { stamp.mFlags = .hostTimeValid }
     var input = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2,
         mDataByteSize: UInt32(left.frames * MemoryLayout<StereoFrame>.stride), mData: b.pointee.scratch))
-    return renderBlock(input: &input, inputTime: &stamp, output: output, outputTime: outputTime, state: state, mode: mode)
+    return renderBlock(input: &input, inputTime: &stamp, output: output, outputTime: outputTime,
+                       state: state, mode: mode, gain: gain)
 }

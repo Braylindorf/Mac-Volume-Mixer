@@ -81,6 +81,13 @@ struct MeterBallistics {
         let norm = min(max((db + 42) / 42, 0), 1)
         return pow(norm, 1.6)
     }
+
+    /// Matches the engine's perceptual taper (`v^1.660964` below unity, linear boost above)
+    /// so the meter inside a slider fill recovers the source's true pre-gain loudness.
+    static func perceptualGain(for volume: Float) -> Float {
+        let v = MixerLimits.clamp(volume)
+        return v < 1 ? powf(v, 1.660964) : v
+    }
 }
 
 final class LevelMeterView: NSView {
@@ -175,9 +182,11 @@ final class LevelMeterView: NSView {
         let raw = (isActive ? level?() : nil) ?? .silent
         // The meter lives inside the fill, so show the source's own loudness (pre-gain);
         // the fill's length already shows the gain.
-        let gain = max(volume, 0.02)
-        channels[0].step(target: MeterBallistics.display(raw.left / gain), dt: dt)
-        channels[1].step(target: MeterBallistics.display(raw.right / gain), dt: dt)
+        let gain = MeterBallistics.perceptualGain(for: volume)
+        let targetL = gain > 0.0001 ? MeterBallistics.display(raw.left / gain) : 0
+        let targetR = gain > 0.0001 ? MeterBallistics.display(raw.right / gain) : 0
+        channels[0].step(target: targetL, dt: dt)
+        channels[1].step(target: targetR, dt: dt)
         render()
         return isActive || !channels.allSatisfy(\.isAtRest)
     }

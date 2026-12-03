@@ -7,7 +7,10 @@ import Testing
     // The last ratio covers both 96 kHz to 48 kHz and the literal ratio 2.0.
     @Test(arguments: [1.0, 44.1 / 48, 48.0 / 44.1, 96.0 / 48])
     func sincMatchesSerialConvolution(ratio: Double) {
-        let kernel = SincKernel(ratio: ratio)
+        let table = SincKernelCache().table(ratio: ratio)
+        defer { withExtendedLifetime(table) {} }
+        let kernel = table.kernel
+        #expect(kernel.taps == 32 * Int(ceil(max(1, ratio))))
         let ring = AudioRing(minimum: 256)
         var maxError: Float = 0
         for signal in 0..<3 {
@@ -22,8 +25,8 @@ import Testing
             }
             // Exercise both sides of the mirrored boundary and every phase row.
             for frame in [0, 41, ring.capacity - 1, ring.capacity + 1] {
-                for phase in 0..<kernel.phases {
-                    let position = Double(frame) + Double(phase) / Double(kernel.phases)
+                for phase in 0..<SincKernel.phases {
+                    let position = Double(frame) + Double(phase) / Double(SincKernel.phases)
                     let expected = serialSample(kernel, ring, position: position)
                     let actual = kernel.sample(ring, position: position)
                     let error = max(abs(actual.x - expected.x), abs(actual.y - expected.y))
@@ -60,7 +63,8 @@ import Testing
             withUnsafeMutablePointer(to: &state) { state in
                 var bridge = ReplayBridge(state: state, inputL: left, inputR: right,
                                           inputRate: 48000, outputRate: 48000, captureBlock: 2,
-                                          outputBlock: 2, maxOutputFrames: 2, captureDomain: 0, outputDomain: 1)
+                                          outputBlock: 2, maxOutputFrames: 2, captureDomain: 0, outputDomain: 1,
+                                          kernelTable: SincKernelCache().table(ratio: 1))
                 let start = bridge.ring.capacity - 1
                 bridge.ring.written.store(start, ordering: .relaxed)
                 bridge.ring.released.store(start, ordering: .relaxed)
@@ -86,7 +90,7 @@ import Testing
     private func serialSample(_ kernel: borrowing SincKernel, _ ring: borrowing AudioRing,
                               position: Double) -> StereoFrame {
         let frame = Int(position)
-        let phase = Int((position - Double(frame)) * Double(kernel.phases))
+        let phase = Int((position - Double(frame)) * Double(SincKernel.phases))
         if kernel.fullBand && phase == 0 { return ring.samples[frame & (ring.capacity - 1)] }
         let row = kernel.coefficients + phase * kernel.half * 2
         let input = ring.samples + ((frame - kernel.half + 1) & (ring.capacity - 1))

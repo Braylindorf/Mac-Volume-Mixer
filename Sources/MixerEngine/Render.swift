@@ -31,6 +31,8 @@ struct Ramp {
     private(set) var target: Float = 1
     var remaining = 0
     private var step: Float = 0
+    /// Settled at zero: with the gain still zero, every next() is exactly zero.
+    var isSilent: Bool { current == 0 && remaining == 0 }
 
     mutating func move(to value: Float, frames: Int) {
         guard value != target else { return }
@@ -183,7 +185,7 @@ let mixerIOProc: AudioDeviceIOProc = { _, _, input, inputTime, output, outputTim
 
 func renderBlock(input: UnsafePointer<AudioBufferList>, inputTime: UnsafePointer<AudioTimeStamp>,
                  output: UnsafeMutablePointer<AudioBufferList>, outputTime: UnsafePointer<AudioTimeStamp>,
-                 state: UnsafeMutablePointer<RenderState>, mode: Int) -> OSStatus {
+                 state: UnsafeMutablePointer<RenderState>, mode: Int, gain requested: Float? = nil) -> OSStatus {
     let parameters = state.pointee.parameters
     let meter = parameters.pointee.meter.load(ordering: .relaxed)
     guard let left = state.pointee.inputL.view(input), let right = state.pointee.inputR.view(input),
@@ -194,7 +196,7 @@ func renderBlock(input: UnsafePointer<AudioBufferList>, inputTime: UnsafePointer
         (outL?.frames != left.frames || outR?.frames != left.frames) { badLayout(state); return noErr }
 
     // A passive replay path already follows the slider, so replay resumes at the right level.
-    let gain: Float = state.pointee.outputL == nil ? 1 : parameters.pointee.gain.load(ordering: .relaxed)
+    let gain: Float = state.pointee.outputL == nil ? 1 : requested ?? parameters.pointee.gain.load(ordering: .relaxed)
     var ramp = state.pointee.ramp
     ramp.move(to: gain, frames: state.pointee.rampFrames)
     let monoOutput = state.pointee.outputL == state.pointee.outputR

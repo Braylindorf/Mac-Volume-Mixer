@@ -59,13 +59,64 @@ import Testing
         #expect(decide(MixSetting(), meter: true) == .monitor)
         #expect(decide(MixSetting(), playing: false, meter: true) == .direct)
         #expect(decide(MixSetting(volume: 0.999)) == .replay(speaker))
-        #expect(decide(MixSetting(muted: true), playing: false) == .replay(speaker))
+        // Not playing: silenced at the tap with no IO, so the output sleeps and the app
+        // cannot be heard unadjusted when it plays again. Never .direct, never replay.
+        for setting in [MixSetting(muted: true), MixSetting(volume: 0.3), MixSetting(volume: 2)] {
+            #expect(decide(setting, playing: false) == .standby)
+            #expect(decide(setting, playing: false, meter: true) == .standby)
+            #expect(decide(setting) == .replay(speaker))
+        }
+        #expect(decide(MixSetting(device: buds), playing: false, devices: [speaker, buds]) == .standby)
+        // A tap that mutes outright must not outlive the permission to replay it.
+        #expect(decide(MixSetting(muted: true), playing: false, allowed: .denied) == .direct)
+        #expect(PathIntent.select(MixSetting(muted: true), playing: false, metering: false, permission: .granted,
+                                  available: [], defaultDevice: nil) == .direct)
+        // The moments after a pause keep replay, but only for an app that has one.
+        #expect(PathIntent.select(MixSetting(volume: 0.3), playing: false, held: true, metering: false, permission: .granted,
+                                  available: [speaker], defaultDevice: speaker) == .replay(speaker))
+        #expect(PathIntent.select(MixSetting(), playing: false, held: true, metering: true, permission: .granted,
+                                  available: [speaker], defaultDevice: speaker) == .direct)
         #expect(decide(MixSetting(volume: 0), allowed: .denied) == .direct)
         #expect(decide(MixSetting(volume: 2), meter: true, allowed: .undetermined) == .direct)
         let remembered = MixSetting(volume: 0.6, device: buds)
         #expect(decide(remembered) == .replay(speaker))
         #expect(decide(remembered, devices: [speaker, buds]) == .replay(buds))
         #expect(decide(MixSetting(device: buds)) == .direct)
+    }
+
+    @Test func pauseHoldsReplayOnceThenLetsGo() {
+        var hold = PauseHold()
+        let start = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+        let playing = hold.update(playing: true, replaying: true, now: start)
+        #expect(!playing.held && playing.recheck == nil)
+        let paused = hold.update(playing: false, replaying: true, now: start)
+        #expect(paused.held && paused.recheck == start + PauseHold.duration)
+        // Other notices during the pause neither extend it nor arrange another recheck.
+        let again = hold.update(playing: false, replaying: true, now: start + .seconds(1))
+        #expect(again.held && again.recheck == nil)
+        let over = hold.update(playing: false, replaying: true, now: start + PauseHold.duration)
+        #expect(!over.held && over.recheck == nil)
+        // Playing again starts the next pause afresh.
+        _ = hold.update(playing: true, replaying: true, now: start + .seconds(10))
+        let next = hold.update(playing: false, replaying: true, now: start + .seconds(20))
+        #expect(next.held && next.recheck == start + .seconds(20) + PauseHold.duration)
+        // Nothing to hold: capture stalled, or replay never began.
+        let passive = hold.update(playing: false, replaying: false, now: start + .seconds(21))
+        #expect(!passive.held && hold.deadline == nil)
+    }
+
+    @Test func standbyCoversEveryProcessAndPlayingDoesNotEditTheTap() {
+        func tapped(_ playing: [UInt32], standby: Bool, current: [UInt32], all: [UInt32]) -> [UInt32] {
+            SourceGroup.tapped(playing: playing, standby: standby, current: current, all: all)
+        }
+        #expect(tapped([5], standby: false, current: [], all: [5, 3, 9]) == [5])
+        #expect(tapped([], standby: true, current: [5], all: [5, 3, 9]) == [3, 5, 9])
+        // Whichever process plays first, the tap already has it and is left alone.
+        for first: UInt32 in [3, 5, 9] {
+            #expect(tapped([first], standby: false, current: [3, 5, 9], all: [5, 3, 9]) == [3, 5, 9])
+        }
+        #expect(tapped([5, 11], standby: false, current: [5], all: [5, 3, 11]) == [5, 11])
+        #expect(tapped([5], standby: false, current: [3, 5], all: [5, 9]) == [5])
     }
 
     @Test(arguments: ["Google Chrome", "Firefox", "Arc", "Slack"])

@@ -95,9 +95,10 @@ struct AppRow: View {
 
             HStack(spacing: Metrics.buttonGap) {
                 routeMenu(route)
+                    .disabled(row.isGone)
                 muteButton
+                    .disabled(!controllable)
             }
-            .disabled(!controllable)
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 7)

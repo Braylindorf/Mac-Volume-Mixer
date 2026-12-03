@@ -55,6 +55,13 @@ struct SourceGroup: Equatable, Sendable {
         return (existing + order.filter { !known.contains($0) }).compactMap { groups[$0] }
     }
 
+    /// The processes an app's tap covers. In standby that is every audio process it has, so
+    /// whichever one plays first is already silenced. A running tap takes on what plays and
+    /// sheds only what no longer exists: each edit to a tap that is being read is a risk.
+    static func tapped(playing: [AudioObjectID], standby: Bool, current: [AudioObjectID], all: [AudioObjectID]) -> [AudioObjectID] {
+        let kept = standby ? all : current.filter(Set(all).contains)
+        return Set(playing).union(kept).sorted()
+    }
 }
 
 enum Discovery {
@@ -124,7 +131,9 @@ enum Discovery {
         case kAudioDeviceTransportTypeBuiltIn:
             let phones = streams.contains { Property($0, kAudioStreamPropertyTerminalType).value(UInt32.self) == kAudioStreamTerminalTypeHeadphones }
             let source = Property(device, kAudioDevicePropertyDataSource, outputScope).value(UInt32.self)
-            return phones || source == kAudioStreamTerminalTypeHeadphones ? .headphones : .builtInSpeaker
+            // Built-in headphone jacks report FourCC 'hdpn' as their active data source.
+            let builtInHeadphonesDataSource: UInt32 = 0x6864706E
+            return phones || source == builtInHeadphonesDataSource ? .headphones : .builtInSpeaker
         default: return .other
         }
     }

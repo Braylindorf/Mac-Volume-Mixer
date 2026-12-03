@@ -75,10 +75,24 @@ enum PanelFocusCheck {
             if master != mixer.masterVolume || music != mixer.sources[0].volume { break }
         }
         precondition(master != mixer.masterVolume || music != mixer.sources[0].volume, "Keyboard could not adjust a slider")
+        // A focused slider must not keep Escape from the panel, and an open device list takes it first.
+        guard let picker = Probe.frames["devicePicker"] else { preconditionFailure("No device picker") }
+        let collapsed = panel.frame.height
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: picker.midX, y: panel.frame.height - picker.midY),
+                                          modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            NSApp.postEvent(event, atStart: false)
+            await settle()
+        }
+        precondition(panel.frame.height > collapsed, "Device list did not open")
+        await key(53, "\u{1B}", windowNumber: panel.windowNumber)
+        for _ in 0..<8 { await settle() } // the window shrinks once the animation has finished
+        precondition(controller.isOpen && panel.frame.height == collapsed, "Escape must close the device list before the panel")
         await key(53, "\u{1B}", windowNumber: panel.windowNumber)
         precondition(!controller.isOpen && !panel.isKeyWindow, "Escape did not release focus")
 
-        print("Passed immediate focus, first drag, keyboard reopening, Tab, arrow adjustment and Escape.")
+        print("Passed immediate focus, first drag, keyboard reopening, Tab, arrow adjustment and Escape (device list, then panel).")
     }
 
     private static func key(_ code: UInt16, _ chars: String, windowNumber: Int) async {

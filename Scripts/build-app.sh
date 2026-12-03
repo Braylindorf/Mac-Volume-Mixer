@@ -115,7 +115,11 @@ cp "${ICON_OUT}/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
 
 echo "==> Code signing (${SIGN_IDENTITY})..."
-codesign --force --deep --sign "${SIGN_IDENTITY}" "${STAGED_BUNDLE}"
+CODESIGN_ARGS=(--force --deep --sign "${SIGN_IDENTITY}")
+if [[ "${SIGN_IDENTITY}" != "-" ]]; then
+  CODESIGN_ARGS+=(--options runtime --timestamp)
+fi
+codesign "${CODESIGN_ARGS[@]}" "${STAGED_BUNDLE}"
 
 echo "==> Verifying bundle signature..."
 codesign --verify --deep --strict "${STAGED_BUNDLE}"

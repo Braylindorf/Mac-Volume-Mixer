@@ -33,7 +33,7 @@ final class RowModel: Identifiable {
         id = source.id
         name = source.name
         bundleURL = source.bundleURL
-        icon = AppIconCache.icon(for: source.bundleURL)
+        icon = AppIconCache.icon(for: source.bundleURL, sourceID: source.id)
         isPlaying = source.isPlaying
         volume = source.volume
         isMuted = source.isMuted
@@ -44,7 +44,7 @@ final class RowModel: Identifiable {
     /// Copies a source in, touching only what changed (an @Observable write always notifies).
     func apply(_ s: AudioSource) {
         if name != s.name { name = s.name }
-        if bundleURL != s.bundleURL { bundleURL = s.bundleURL; icon = AppIconCache.icon(for: s.bundleURL) }
+        if bundleURL != s.bundleURL { bundleURL = s.bundleURL; icon = AppIconCache.icon(for: s.bundleURL, sourceID: s.id) }
         if isPlaying != s.isPlaying { isPlaying = s.isPlaying }
         if volume != s.volume { volume = s.volume }
         if isMuted != s.isMuted { isMuted = s.isMuted }
@@ -80,6 +80,7 @@ final class PanelStore {
     private(set) var mainIDs: [AudioSource.ID] = []
     private(set) var idleIDs: [AudioSource.ID] = []
     var showsIdle = false
+    var showsDevices = false
     /// Readout flag for the master slider during scroll / keyboard adjustment.
     private(set) var masterAdjusting = false
     /// Focus rings show only while someone is navigating with the keyboard (as on macOS).
@@ -97,6 +98,7 @@ final class PanelStore {
     /// or stopping sound only marks them stale, and they catch up as the panel opens.
     @ObservationIgnored private var isVisible = true
     @ObservationIgnored private var isStale = false
+    @ObservationIgnored private var needsOpenSync = false
     /// What the last relayout ordered, so an edit that moves no row skips the work.
     @ObservationIgnored private var lastLayout: LayoutInputs?
     @ObservationIgnored private var masterReadoutTimeout: Task<Void, Never>?
@@ -168,6 +170,7 @@ final class PanelStore {
         if let host {
             self.host = host
             isVisible = host.isPanelVisible
+            needsOpenSync = !isVisible
             observeVisibility()
         }
     }
@@ -240,15 +243,25 @@ final class PanelStore {
 
     /// The panel just came on screen: everything settles into its true order.
     func panelDidOpen() {
+        needsOpenSync = false
         isPointerInList = false
         isFocusInList = false
         activeInteractions = 0
         sync(fresh: true)
     }
 
+    /// Runs `panelDidOpen()` only if the current open cycle has not already synced
+    /// (for example when `observeVisibility()` already caught up before measurement).
+    func panelDidOpenIfNeeded() {
+        guard needsOpenSync else { return }
+        panelDidOpen()
+    }
+
     /// The panel just went off screen. Nothing of the panel's stays scheduled while it is
     /// closed, so readouts end now instead of on their timers.
     func panelDidClose() {
+        needsOpenSync = true
+        if showsDevices { showsDevices = false }
         masterReadoutTimeout?.cancel()
         masterReadoutTimeout = nil
         if masterAdjusting { masterAdjusting = false }

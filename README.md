@@ -52,7 +52,7 @@ Built exclusively with Apple frameworks (native Core Audio process taps and real
 | Keyboard navigation | `Tab` to move focus, `←` / `→` (`↑` / `↓`) to nudge 5%, `⇧` + Arrow for 25% |
 | Mute focused row | `M` |
 | Close panel | `Esc` or click outside |
-| Context menu (version, Launch at Login, Quit) | Right-click or Control-click the menu bar icon |
+| Context menu (version, Open at Login, Quit) | Right-click or Control-click the menu bar icon |
 
 ## How It Works
 

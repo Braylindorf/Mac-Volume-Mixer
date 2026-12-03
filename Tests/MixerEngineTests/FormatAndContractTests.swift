@@ -74,5 +74,8 @@ import Testing
         mixer.receive(snapshot)
         #expect(mixer.level(for: app.id) == .silent)
         #expect(mixer.level(for: "unknown") == .silent)
+        // Master device selection is ignored while the mixer is stopped, matching volume/mute.
+        mixer.setDefaultOutputDevice("buds")
+        #expect(mixer.defaultOutputDeviceID == nil)
     }
 }

@@ -90,7 +90,13 @@ final class HardwareSession: @unchecked Sendable {
     /// Output streams of discovered devices, to find the device a format notice is about.
     private var streamOwners: [AudioStreamID: UInt32] = [:]
     private var identities: [UInt32: (pid_t, AppIdentity?)] = [:]
+    /// Adjusted apps that are not playing. HAL empties a process's device list the moment
+    /// its IO stops, so they are not in snapshot.groups, which is what the panel lists.
+    private var stopped: [SourceGroup] = []
+    /// Every audio process of each identified app, playing or not.
+    private var processes: [String: [AudioObjectID]] = [:]
     private var paths: [String: TapPath] = [:]
+    private let kernelCache = SincKernelCache()
     private var failures: [String: (PathKey, String)] = [:]
     private var settings: [String: MixSetting] = [:]
     private var metering = false
@@ -130,11 +136,15 @@ final class HardwareSession: @unchecked Sendable {
     func stop() {
         queue.sync {
             sink = nil
+            masterEdits.withLock { $0.removeAll() }
+            refreshPending = false
             listeners.replace(with: []) { _ in }
             closePaths()
             pathListeners.replace(with: []) { _ in }
             mailbox = nil
             identities = [:]
+            stopped.removeAll()
+            processes.removeAll()
             snapshot = HardwareSnapshot()
             lastPublished = nil
             sleeping = false
@@ -409,41 +419,55 @@ final class HardwareSession: @unchecked Sendable {
         }
         subscribe(subscriptions)
         identities = identities.filter { processes.contains($0.key) }
-        var discovered: [(AppIdentity, ProcessMember)] = []
+        var discovered: [(AppIdentity, ProcessMember)] = [], idle: [(AppIdentity, ProcessMember)] = []
+        // Identifying a process reads its bundle, once. Idle ones matter only to standby.
+        let anyAdjusted = settings.values.contains { $0 != MixSetting() }
+        self.processes.removeAll(keepingCapacity: true)
         for object in processes {
             guard let pid = Property(object, kAudioProcessPropertyPID).value(pid_t.self), pid > 1, pid != getpid() else { continue }
             let playing = Property(object, kAudioProcessPropertyIsRunningOutput).value(UInt32.self) == 1
-            guard playing || !Property(object, kAudioProcessPropertyDevices, outputScope).ids().isEmpty else { continue }
+            let listed = playing || !Property(object, kAudioProcessPropertyDevices, outputScope).ids().isEmpty
+            guard listed || anyAdjusted else { continue }
             if identities[object]?.0 != pid {
                 identities[object] = (pid, Discovery.identity(pid: pid, bundleID: Property(object, kAudioProcessPropertyBundleID).string()))
             }
             guard let app = identities[object]?.1 else { continue }
-            discovered.append((app, ProcessMember(object: object, pid: pid, playing: playing)))
+            self.processes[app.id, default: []].append(object)
+            let member = ProcessMember(object: object, pid: pid, playing: playing)
+            if listed { discovered.append((app, member)) } else { idle.append((app, member)) }
         }
         snapshot.groups = SourceGroup.group(discovered, previous: snapshot.groups)
+        let listed = Set(snapshot.groups.map(\.app.id))
+        stopped = SourceGroup.group(idle.filter { !listed.contains($0.0.id) && settings[$0.0.id] != nil }, previous: stopped)
         reconcile()
     }
 
     private func reconcile() {
         guard sink != nil, !sleeping else { return }
         let available = Set(deviceIDs.keys)
-        let live = Set(snapshot.groups.map(\.app.id))
+        stopped = stopped.filter { settings[$0.app.id] != nil }
+        let groups = snapshot.groups + stopped
+        let live = Set(groups.map(\.app.id))
         for (id, path) in paths where !live.contains(id) { path.close(); paths.removeValue(forKey: id) }
         snapshot.controls = snapshot.controls.filter { live.contains($0.key) }
         failures = failures.filter { live.contains($0.key) }
         snapshot.issues.removeAll(keepingCapacity: true)
-        for group in snapshot.groups {
+        for group in groups {
             let id = group.app.id
             let setting = settings[id] ?? MixSetting()
             let controls = snapshot.controls[id] ?? Controls(gain: setting.gain)
             snapshot.controls[id] = controls
             controls.pointer.pointee.meter.store(metering && group.playing, ordering: .relaxed)
-            let intent = PathIntent.select(setting, playing: group.playing, metering: metering, permission: snapshot.permission,
-                                           available: available, defaultDevice: snapshot.defaultUID)
+            let intent = PathIntent.select(setting, playing: group.playing, held: holdsThroughPause(id, playing: group.playing),
+                                           metering: metering, permission: snapshot.permission, available: available, defaultDevice: snapshot.defaultUID)
             var device: UInt32?
             if case .replay(let uid) = intent { device = deviceIDs[uid] }
-            let key = PathKey(intent: intent, members: group.members.map(\.object).sorted(), deviceObject: device, rate: device.flatMap { rates[$0] })
-            if let uid = setting.device, !available.contains(uid) { snapshot.issues[id] = "Selected output disconnected" }
+            let members = SourceGroup.tapped(playing: group.members.filter(\.playing).map(\.object), standby: intent == .standby,
+                                             current: paths[id]?.key.members ?? [], all: processes[id] ?? [])
+            let key = PathKey(intent: intent, members: members, deviceObject: device, rate: device.flatMap { rates[$0] })
+            // A disconnected remembered output falls back to the system default while keeping
+            // the saved choice (`AudioMixer.setOutputDevice`); the UI reflects that from
+            // `outputDeviceID` vs `outputDevices` without locking out volume/mute/routing.
             if setting != MixSetting(), snapshot.permission != .granted { snapshot.issues[id] = "Allow System Audio Recording" }
             if setting != MixSetting(), available.isEmpty { snapshot.issues[id] = "No audio output available" }
             if let failure = failures[id], failure.0 != key { failures.removeValue(forKey: id) }
@@ -470,6 +494,21 @@ final class HardwareSession: @unchecked Sendable {
         }
         pathListeners.replace(with: properties) { [weak self] in self?.changed($0) }
         publish()
+    }
+
+    /// Standby at once for a path that is not replaying: nothing would be lost by it.
+    private func holdsThroughPause(_ id: String, playing: Bool) -> Bool {
+        guard let path = paths[id], let state = path.state else { return false }
+        let working = path.replaying && !path.needsRebuild && !state.pointee.captureStarved.load(ordering: .acquiring)
+        let (held, recheck) = path.pauseHold.update(playing: playing, replaying: working, now: .now())
+        if let recheck {
+            // One shot per pause. It finds nothing to do if the app has played since.
+            queue.asyncAfter(deadline: recheck) { [weak self] in
+                guard let self, self.paths[id]?.pauseHold.deadline.map({ $0 <= .now() }) == true else { return }
+                self.reconcile()
+            }
+        }
+        return held
     }
 
     private func updatePath(_ id: String, _ group: SourceGroup, _ key: PathKey, _ controls: Controls) throws {
@@ -503,6 +542,13 @@ final class HardwareSession: @unchecked Sendable {
                !state.pointee.quiet.load(ordering: .acquiring) {
                 return
             }
+            // Both ways in place: rebuilding would unmute the tap in between.
+            if key.intent == .standby { try path.enterStandby(key); return }
+            if path.key.intent == .standby, case .replay = key.intent {
+                try path.leaveStandby(key)
+                if path.state == nil { queue.async { [weak self] in self?.reconcile() } }
+                return
+            }
             paths.removeValue(forKey: id)
             if path.key.members == key.members && key.intent != .direct { reusable = path }
             else { path.close() }
@@ -515,10 +561,11 @@ final class HardwareSession: @unchecked Sendable {
                 self.reconcile()
             }
         }
-        let path = try TapPath(key: key, group: group, controls: controls, port: mailbox!.port, reusing: reusable)
+        let path = try TapPath(key: key, group: group, controls: controls, port: mailbox!.port,
+                               kernelCache: kernelCache, reusing: reusable)
         paths[id] = path
         try path.prepare()
-        if path.state == nil {
+        if path.state == nil, key.intent != .standby {
             // After the listener has been installed at the end of reconcile, perform one
             // read to close the subscribe/read race. Subsequent work is event-driven.
             queue.async { [weak self] in self?.reconcile() }

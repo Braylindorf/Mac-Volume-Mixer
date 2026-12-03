@@ -30,15 +30,37 @@ struct MixSetting: Codable, Equatable, Sendable {
 
 enum PathIntent: Equatable {
     case direct, monitor, replay(String)
+    /// An adjusted app that is not playing: its tap silences it with nothing reading the tap
+    /// and no IOProc anywhere, so the output can sleep.
+    case standby
 
-    static func select(_ setting: MixSetting, playing: Bool, metering: Bool, permission: CapturePermission,
+    /// `held` is an app that stopped moments ago and keeps its replay for now (PauseHold).
+    static func select(_ setting: MixSetting, playing: Bool, held: Bool = false, metering: Bool, permission: CapturePermission,
                        available: Set<String>, defaultDevice: String?) -> Self {
         guard permission == .granted else { return .direct }
         let route = setting.device.flatMap { available.contains($0) ? $0 : nil }
         if setting.volume != 1 || setting.muted || route != nil {
-            if let destination = route ?? defaultDevice { return .replay(destination) }
+            if let destination = route ?? defaultDevice { return playing || held ? .replay(destination) : .standby }
         }
         return playing && metering ? .monitor : .direct
+    }
+}
+
+/// Standby loses the first moments of sound when the app plays again, while replay starts.
+/// Keeping replay for a few seconds after a pause means seeking, changing track and a quick
+/// pause and play lose nothing, and lets the last captured frames play out.
+struct PauseHold {
+    static let duration = DispatchTimeInterval.seconds(3)
+    private(set) var deadline: DispatchTime?
+
+    /// Returns whether to keep replay, and when to ask again if that has to be arranged.
+    /// Each pause arranges it once; nothing repeats.
+    mutating func update(playing: Bool, replaying: Bool, now: DispatchTime) -> (held: Bool, recheck: DispatchTime?) {
+        guard !playing, replaying else { deadline = nil; return (false, nil) }
+        if let deadline { return (now < deadline, nil) }
+        let end = now + Self.duration
+        deadline = end
+        return (true, end)
     }
 }
 
