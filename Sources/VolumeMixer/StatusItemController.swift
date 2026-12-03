@@ -27,6 +27,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     private var isStopped = false
     private var isShowingContextMenu = false
     private var scrollMonitor: Any?
+    private var contextClickMonitor: Any?
 
     private lazy var contextMenu: NSMenu = buildContextMenu()
     private var launchAtLoginMenuItem: NSMenuItem?
@@ -57,6 +58,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
         statusItem.expandedInterfaceDelegate = self
         configureButton()
         installScrollMonitor()
+        installContextClickMonitor()
         observeMasterState()
     }
 
@@ -96,6 +98,10 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil
         }
+        if let contextClickMonitor {
+            NSEvent.removeMonitor(contextClickMonitor)
+            self.contextClickMonitor = nil
+        }
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 
@@ -107,7 +113,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
         button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(handleStatusItemClick(_:))
-        button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        button.sendAction(on: .leftMouseDown)
         button.setAccessibilityLabel("Volume Mixer")
     }
 
@@ -122,6 +128,19 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     }
 
     // MARK: - Context Menu
+
+    /// A right-click is delivered to the item's window. Left to the button, it would track the
+    /// press until a mouse-up that the menu has already taken, and the app would handle neither
+    /// a quit request nor anything else meant for an idle app until the next click.
+    private func installContextClickMonitor() {
+        contextClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
+            guard let self, let buttonWindow = self.statusItem.button?.window, event.window === buttonWindow,
+                  event.type == .rightMouseDown || event.modifierFlags.contains(.control) else { return event }
+            self.onClosePanel()
+            self.showContextMenu()
+            return nil
+        }
+    }
 
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
@@ -163,7 +182,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     }
 
     private func showContextMenu() {
-        guard let button = statusItem.button else { return }
+        guard !isShowingContextMenu, let button = statusItem.button else { return }
         host.refreshLaunchAtLoginStatus()
         launchAtLoginMenuItem?.state = host.launchAtLogin ? .on : .off
 
