@@ -10,7 +10,7 @@
 #
 # Output:
 #   dist/<APP_NAME>.app (default: dist/Volume Mixer.app)
-#   dist/<ZIP_BASENAME>-<VERSION>-arm64.zip (default: dist/Volume-Mixer-1.0.0-arm64.zip)
+#   dist/<ZIP_BASENAME>-<VERSION>-arm64.zip (VERSION defaults to the one in App/Info.plist)
 #   dist/<ZIP_BASENAME>-<VERSION>-arm64.zip.sha256
 #
 # Notes:
