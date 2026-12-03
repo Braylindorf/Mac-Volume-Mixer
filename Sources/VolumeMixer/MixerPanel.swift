@@ -57,6 +57,15 @@ final class MixerPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) {
         onCancelOperation?()
     }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+            cancelOperation(nil)
+            return
+        }
+        super.keyDown(with: event)
+    }
 }
 
 /// `NSHostingView` subclass that notifies `PanelController` whenever SwiftUI's intrinsic

@@ -25,7 +25,6 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     private let onTogglePanel: @MainActor () -> Void
 
     private var isStopped = false
-    private var lastIconState: IconState?
     private var scrollMonitor: Any?
 
     private lazy var contextMenu: NSMenu = buildContextMenu()
@@ -37,15 +36,6 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     private static let discreteScrollScale: Float = 0.05
     /// Cap single-event step so fast mouse-wheel spins stay controllable.
     private static let maxDiscreteStep: Float = 0.08
-
-    private enum IconState: Equatable {
-        case muted
-        case level0 // 0%
-        case level1 // low
-        case level2 // medium
-        case level3 // high
-        case uncontrolled // output has no software master volume control
-    }
 
     init(
         mixer: any AudioMixer,
@@ -109,6 +99,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
 
     private func configureButton() {
         guard let button = statusItem.button else { return }
+        button.image = makeSymbolImage()
         button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(handleStatusItemClick(_:))
@@ -146,7 +137,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
         menu.addItem(.separator())
 
         let launchItem = NSMenuItem(
-            title: "Launch at Login",
+            title: "Open at Login",
             action: #selector(toggleLaunchAtLogin(_:)),
             keyEquivalent: ""
         )
@@ -174,6 +165,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
 
         statusItem.menu = contextMenu
         button.performClick(nil)
+        statusItem.menu = nil
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -270,26 +262,6 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     private func updateAppearance(isMuted: Bool, volume: Float, hasControl: Bool) {
         guard let button = statusItem.button else { return }
 
-        let state: IconState
-        if isMuted {
-            state = .muted
-        } else if !hasControl {
-            state = .uncontrolled
-        } else if volume <= 0.005 {
-            state = .level0
-        } else if volume <= 0.33 {
-            state = .level1
-        } else if volume <= 0.66 {
-            state = .level2
-        } else {
-            state = .level3
-        }
-
-        if state != lastIconState {
-            lastIconState = state
-            button.image = makeSymbolImage(for: state)
-        }
-
         if isMuted {
             button.toolTip = "Volume Mixer — Muted"
             button.setAccessibilityValue("Muted")
@@ -306,7 +278,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, @preconcurrency NSSt
     /// Always the mixer glyph. The system's own Sound item already shows a speaker with the
     /// level and mute state, usually right beside this one; a second speaker would be
     /// indistinguishable from it. Level and mute live in the tooltip and accessibility value.
-    private func makeSymbolImage(for state: IconState) -> NSImage? {
+    private func makeSymbolImage() -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
         let image = NSImage(systemSymbolName: "slider.vertical.3", accessibilityDescription: "Volume Mixer")
         let configured = image?.withSymbolConfiguration(config) ?? image

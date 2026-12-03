@@ -3,6 +3,7 @@ import Foundation
 import Synchronization
 
 /// SIGUSR1 silences this fixture and SIGUSR2 resumes it, so a check can give the mixer a quiet moment.
+/// SIGHUP stops its IO as a paused app does, and SIGURG starts it again.
 private let fixtureSilent = Atomic<Bool>(false)
 
 /// A finite, quiet fixture pinned to one HAL output. AVAudioEngine can suspend its
@@ -80,6 +81,14 @@ enum DeviceTone {
         defer { AudioDeviceDestroyIOProcID(device, io) }
         try ProbeHAL.check(AudioDeviceStart(device, io), "Start fixture writer")
         defer { AudioDeviceStop(device, io) }
+        let transport = [(SIGHUP, false), (SIGURG, true)].map { number, run in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler { _ = run ? AudioDeviceStart(device, io) : AudioDeviceStop(device, io) }
+            source.resume()
+            return source
+        }
+        defer { transport.forEach { $0.cancel() } }
         try await Task.sleep(for: .seconds(sustain ? 75 : 12))
     }
 }

@@ -16,7 +16,6 @@ public struct MixerPanelView: View {
     private let mixer: any AudioMixer
     private let host: any MixerHost
     @State private var store: PanelStore
-    @State private var showsDevices = false
     @State private var scrollMonitor: Any?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -32,7 +31,11 @@ public struct MixerPanelView: View {
         let _ = Probe.body("MixerPanelView")
         GlassEffectContainer(spacing: Metrics.cardGap) {
             VStack(spacing: Metrics.cardGap) {
-                SystemOutputCard(mixer: mixer, store: store, showsDevices: $showsDevices)
+                SystemOutputCard(
+                    mixer: mixer,
+                    store: store,
+                    showsDevices: Binding(get: { store.showsDevices }, set: { store.showsDevices = $0 })
+                )
                     .surface(reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased)
 
                 AppsCard(mixer: mixer, host: host, store: store)
@@ -52,10 +55,9 @@ public struct MixerPanelView: View {
             // The shell hides the window without removing this view, so onDisappear does not
             // run on close. Whatever must not outlive the panel is ended here.
             if visible {
-                store.panelDidOpen()
+                store.panelDidOpenIfNeeded()
                 installScrollMonitor()
             } else {
-                showsDevices = false
                 store.panelDidClose()
                 removeScrollMonitor()
             }
@@ -72,6 +74,13 @@ public struct MixerPanelView: View {
                 case .scrollWheel:
                     return store.handleScroll(e)
                 case .keyDown:
+                    // Escape closes an expanded device list before dismissing the panel.
+                    if e.keyCode == 53,
+                       e.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
+                       store.showsDevices {
+                        withAnimation(Motion(reduce: store.reduceMotion).morph) { store.showsDevices = false }
+                        return true
+                    }
                     // Tab and arrows mean keyboard navigation: show focus.
                     if [48, 123, 124, 125, 126].contains(e.keyCode), !store.showsFocusRing { store.showsFocusRing = true }
                     return false
@@ -208,6 +217,10 @@ private struct AppList: View {
         if main.isEmpty && idle.isEmpty {
             EmptyState(title: "Nothing Is Playing")
                 .transition(.opacity)
+                .onAppear {
+                    contentHeight = 0
+                    store.listIsScrollable = false
+                }
         } else {
             ScrollView(.vertical) {
                 VStack(spacing: 0) {

@@ -51,6 +51,7 @@ final class TapPath {
     let controls: Controls
     private let description: CATapDescription
     private let port: mach_port_t
+    private let kernelCache: SincKernelCache
     var needsRebuild = false
     /// What the running IOProcs were built from. Cleared whenever they stop.
     private(set) var captureLayout: StreamDescription?
@@ -70,12 +71,19 @@ final class TapPath {
     /// False on a replay path means passive: reading an unmuted tap after a stalled
     /// capture, with the app playing on its own.
     private(set) var replaying = false
+    var pauseHold = PauseHold()
 
-    init(key: PathKey, group: SourceGroup, controls: Controls, port: mach_port_t, reusing old: TapPath? = nil) throws {
+    init(key: PathKey, group: SourceGroup, controls: Controls, port: mach_port_t,
+         kernelCache: SincKernelCache, reusing old: TapPath? = nil) throws {
         self.key = key
         self.controls = controls
         self.port = port
-        let behavior: CATapMuteBehavior = key.deviceObject == nil ? .unmuted : .mutedWhenTapped
+        self.kernelCache = kernelCache
+        let behavior: CATapMuteBehavior = switch key.intent {
+        case .standby: .muted
+        case .replay: .mutedWhenTapped
+        case .monitor, .direct: .unmuted
+        }
         if let old {
             // This returns the app to its own playback before stopping either IOProc.
             old.stopIO()
@@ -101,8 +109,25 @@ final class TapPath {
         }
     }
 
+    static func preferredCaptureBlock(captureRate: Double, outputRate: Double, outputBlock: Int,
+                                      halfFilter: Int, range: AudioValueRange) -> UInt32? {
+        let lower = range.mMinimum.rounded(.up)
+        let upper = min(range.mMaximum.rounded(.down), 65536)
+        guard range.mMaximum.isFinite, lower >= 1, lower <= upper else { return nil }
+
+        // Aim for four producer wakes per output cycle. At fast output cadences
+        // retain the existing 48 kHz capture period, scaled to the capture rate.
+        // Limit extra batching to 3 ms per wake and budget for both capture quanta
+        // and the filter lookahead in the bridge's target depth.
+        let outputSeconds = Double(outputBlock) / outputRate
+        let remaining = 0.026 - outputSeconds - Double(halfFilter) / captureRate
+        let period = max(64.0 / 48000, min(outputSeconds / 4, 0.003, remaining / 2))
+        let frames = (period * captureRate / 32).rounded(.down) * 32
+        return UInt32(max(lower, min(upper, max(64, frames))))
+    }
+
     func prepare() throws {
-        guard state == nil else { return }
+        guard state == nil, key.intent != .standby else { return }
         let format = Property(tap, kAudioTapPropertyFormat).value(AudioStreamBasicDescription.self)
         // During a route change HAL can publish a new tap before its format. Keep the
         // original audio dry and let the tap-format listener finish setup.
@@ -123,11 +148,7 @@ final class TapPath {
             normalBufferSize = Property(aggregate, kAudioDevicePropertyBufferFrameSize).value()
         }
         let size = Property(aggregate, kAudioDevicePropertyBufferFrameSize)
-        if key.deviceObject != nil, let range = Property(aggregate, kAudioDevicePropertyBufferFrameSizeRange).value(AudioValueRange.self),
-           (1...65536).contains(range.mMinimum), range.mMaximum >= range.mMinimum, size.writable {
-            let preferred = UInt32(max(range.mMinimum, min(64, range.mMaximum)).rounded(.up))
-            if size.value(UInt32.self) != preferred { size.set(preferred) }
-        } else if let normalBufferSize, size.value(UInt32.self) != normalBufferSize {
+        if key.deviceObject == nil, let normalBufferSize, size.value(UInt32.self) != normalBufferSize {
             size.set(normalBufferSize)
         }
         func layout(_ object: UInt32, scope: UInt32, rate: Double) throws -> StreamLayout {
@@ -163,10 +184,24 @@ final class TapPath {
             throw HardwareError(operation: "Output has no playable channels")
         }
         let or = preferred.dropFirst().first.flatMap { outputs.channel(Int($0) - 1) } ?? outputs.channel(1) ?? ol
-        let captureBlock = Int(size.value(UInt32.self) ?? 0)
         let outputBlock = Int(Property(device, kAudioDevicePropertyBufferFrameSize).value(UInt32.self) ?? 0)
         let maximum = max(outputBlock, Int(Property(device, kAudioDevicePropertyUsesVariableBufferFrameSizes).value(UInt32.self) ?? 0))
-        guard captureBlock > 0, outputBlock > 0, maximum <= 65536, captureBlock <= 65536 else {
+        guard outputBlock > 0, maximum <= 65536 else {
+            throw HardwareError(operation: "Unsupported audio buffer size")
+        }
+        let table = kernelCache.table(ratio: captureRate / rate)
+        if size.writable {
+            let range = Property(aggregate, kAudioDevicePropertyBufferFrameSizeRange).value(AudioValueRange.self)
+            let requested = range.flatMap {
+                Self.preferredCaptureBlock(captureRate: captureRate, outputRate: rate, outputBlock: maximum,
+                                           halfFilter: table.kernel.half, range: $0)
+            } ?? normalBufferSize
+            if let requested, size.value(UInt32.self) != requested { size.set(requested) }
+        }
+        // The private aggregate may reject or round the request. Size the bridge
+        // from the actual capture quantum even if the requested size was supported.
+        let captureBlock = Int(size.value(UInt32.self) ?? 0)
+        guard (1...65536).contains(captureBlock) else {
             throw HardwareError(operation: "Unsupported audio buffer size")
         }
         storage.initialize(to: RenderState(parameters: controls.pointer, inputL: Channel(buffer: 0, offset: 0),
@@ -177,7 +212,8 @@ final class TapPath {
         b.initialize(to: ReplayBridge(state: storage, inputL: il, inputR: ir, inputRate: captureRate, outputRate: rate,
                                       captureBlock: captureBlock, outputBlock: outputBlock, maxOutputFrames: maximum,
                                       captureDomain: Property(aggregate, kAudioDevicePropertyClockDomain).value() ?? 0,
-                                      outputDomain: Property(device, kAudioDevicePropertyClockDomain).value() ?? 0))
+                                      outputDomain: Property(device, kAudioDevicePropertyClockDomain).value() ?? 0,
+                                      kernelTable: table))
         bridge = b
         try checked(AudioDeviceCreateIOProcID(aggregate, captureIOProc, b, &io), "Register tap reader")
         try checked(AudioDeviceCreateIOProcID(device, playbackIOProc, b, &outputIO), "Register destination output")
@@ -188,11 +224,37 @@ final class TapPath {
         // replay follows once the bridge has filled. That is one short pause with nothing
         // repeated or doubled. Muting a tap that is already being read instead stalls its
         // capture for about 15 ms, which leaves a hole after replay has begun.
-        let isolates = description.muteBehavior == .mutedWhenTapped
+        // Out of standby the tap already silences the app, and stays `muted`: the same
+        // sound as mutedWhenTapped while it is read, without a change that could stall it.
+        let isolates = description.muteBehavior != .unmuted
         if isolates { storage.pointee.mode.store(1, ordering: .releasing) }
         try checked(AudioDeviceStart(device, outputIO), "Start destination output")
         try checked(AudioDeviceStart(aggregate, io), "Start tap reader")
         replaying = isolates
+    }
+
+    /// The app stopped. Silence it at the tap first, then stop both IOProcs, so that it is
+    /// never heard unadjusted however soon it plays again. The private device is kept: idle
+    /// it costs nothing, and having it shortens the way back.
+    func enterStandby(_ key: PathKey) throws {
+        try setMuteBehavior(.muted)
+        endIO() // needs the old key's device, and leaves nothing reading the tap being edited
+        dropStaleAggregate()
+        pauseHold = PauseHold()
+        if self.key.members != key.members { try updateMembers(to: key) }
+        self.key = key
+    }
+
+    /// The app plays again. The tap keeps it silent until replay has filled, so its first
+    /// moments are lost rather than heard at the wrong level or on the wrong output.
+    func leaveStandby(_ key: PathKey) throws {
+        if self.key.members != key.members { try updateMembers(to: key) }
+        dropStaleAggregate()
+        self.key = key
+        try prepare()
+        // Without a tap format there is nothing to replay yet, and no telling for how long.
+        // Let the app play on its own until the format listener finishes setup.
+        if state == nil { try setMuteBehavior(.mutedWhenTapped) }
     }
 
     /// Take over from the app's own playback again once a stalled capture is flowing.
@@ -269,9 +331,13 @@ final class TapPath {
 
     private func stopIO() {
         // Unmute the app while replay is still running, so stopping leaves no gap. If
-        // that fails, stopping the reader below is what makes HAL unmute it. Then join
-        // any in-flight replay callback before its reader.
+        // that fails, HAL unmutes it when the reader below stops or close() ends the tap.
         try? setMuteBehavior(.unmuted)
+        endIO()
+    }
+
+    private func endIO() {
+        // Join any in-flight replay callback before its reader.
         if let outputIO, let device = key.deviceObject {
             AudioDeviceStop(device, outputIO)
             AudioDeviceDestroyIOProcID(device, outputIO)
@@ -288,6 +354,9 @@ final class TapPath {
         if let bridge { bridge.deinitialize(count: 1); bridge.deallocate(); self.bridge = nil }
         if let state { state.deinitialize(count: 1); state.deallocate(); self.state = nil }
         controls.pointer.pointee.peaks.store(0, ordering: .relaxed)
+    }
+    private func dropStaleAggregate() {
+        if needsRebuild { destroyAggregate(); needsRebuild = false }
     }
     private func destroyAggregate() {
         if aggregate != 0 { AudioHardwareDestroyAggregateDevice(aggregate); aggregate = 0 }

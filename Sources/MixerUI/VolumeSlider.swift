@@ -126,8 +126,9 @@ struct VolumeSlider<Meter: View>: View {
             onKeyAdjust()
             return .handled
         }
-        .onKeyPress("m") {
-            guard let onToggleMute else { return .ignored }
+        .onKeyPress(keys: ["m", "M"], phases: .down) { press in
+            guard let onToggleMute,
+                  press.modifiers.intersection([.command, .control, .option]).isEmpty else { return .ignored }
             onToggleMute()
             return .handled
         }

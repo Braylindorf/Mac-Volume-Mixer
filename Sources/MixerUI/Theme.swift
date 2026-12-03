@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import MixerKit
 import SwiftUI
 
@@ -96,9 +97,23 @@ enum TypeRole {
 
 /// Symbol per output device kind. Bluetooth refines by name for the common Apple devices.
 extension OutputDevice {
+    private static let builtInSpeakerSymbol: String = {
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 1 else { return "laptopcomputer" }
+        var bytes = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &bytes, &size, nil, 0) == 0 else { return "laptopcomputer" }
+        let model = String(decoding: bytes.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self).lowercased()
+        if model.hasPrefix("macbook") { return "laptopcomputer" }
+        if model.hasPrefix("macmini") { return "macmini" }
+        if model.hasPrefix("macstudio") { return "macstudio" }
+        if model.hasPrefix("macpro") { return "macpro.gen3" }
+        if model.hasPrefix("imac") { return "desktopcomputer" }
+        return "speaker.wave.2"
+    }()
+
     var symbolName: String {
         switch kind {
-        case .builtInSpeaker: return "laptopcomputer"
+        case .builtInSpeaker: return Self.builtInSpeakerSymbol
         case .headphones: return "headphones"
         case .bluetooth:
             let n = name.lowercased()

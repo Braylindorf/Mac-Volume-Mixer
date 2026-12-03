@@ -156,8 +156,9 @@ public final class CoreAudioMixer: AudioMixer {
     public func reset(_ id: String) { edit(id) { $0 = MixSetting() } }
     public func resetAll() {
         settings.removeAll()
+        // Includes stopped apps in standby, which are not listed.
+        for control in controls.values { control.pointer.pointee.gain.store(1, ordering: .relaxed) }
         for i in sources.indices {
-            controls[sources[i].id]?.pointer.pointee.gain.store(1, ordering: .relaxed)
             sources[i].volume = 1
             sources[i].isMuted = false
             sources[i].outputDeviceID = nil
@@ -177,7 +178,7 @@ public final class CoreAudioMixer: AudioMixer {
         changeMaster(.mute(muted))
     }
     public func setDefaultOutputDevice(_ deviceID: String) {
-        guard outputDevices.contains(where: { $0.id == deviceID }) else { return }
+        guard running, outputDevices.contains(where: { $0.id == deviceID }) else { return }
         defaultOutputDeviceID = deviceID
         changeMaster(.device(deviceID))
     }

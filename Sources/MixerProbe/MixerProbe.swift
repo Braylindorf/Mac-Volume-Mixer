@@ -11,10 +11,11 @@ struct ProbeError: Error, CustomStringConvertible { let description: String; ini
 @MainActor
 struct MixerProbe {
     static let usage = """
-    MixerProbe list | watch | idle | multi-test | handoff-test | self-test | soak-test | cpu-test | route-test | master-test | permission
+    MixerProbe list | watch | idle | multi-test | handoff-test | pause-test | self-test | soak-test | cpu-test | route-test | master-test | permission
     MixerProbe self-test|soak-test|cpu-test [OUTPUT_UID]
     MixerProbe multi-test [--acoustic]     add a built-in microphone check of the two speaker tones
     MixerProbe handoff-test [--closed]     microphone trace of one source leaving 100% and returning (panel open, or closed)
+    MixerProbe pause-test                  a muted and an adjusted app stop and play again; no microphone
     MixerProbe route-test [SOURCE_DEVICE_UID DESTINATION_UID]
     MixerProbe volume SOURCE FRACTION [SECONDS]
     MixerProbe mute SOURCE on|off [SECONDS]
@@ -73,6 +74,8 @@ struct MixerProbe {
         case "handoff-test":
             guard args.count == 1 || args == ["handoff-test", "--closed"] else { throw ProbeError(usage) }
             try await HandoffCheck.run(mixer, metering: !args.contains("--closed"))
+        case "pause-test":
+            try await PauseCheck.run(mixer)
         case "self-test":
             try await ProbeChecks.selfTest(mixer, on: args.dropFirst().first)
         case "volume", "mute", "route":

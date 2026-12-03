@@ -318,42 +318,28 @@ final class PanelController: NSObject, NSWindowDelegate {
             }
         }
 
-        // Escape and clicks inside our own app outside the panel/status item.
+        // Clicks inside our own app outside the panel/status item.
+        // Escape flows through the normal event chain so sub-views (the inline device picker)
+        // and open NSMenus handle it before MixerPanel.cancelOperation dismisses the panel.
         localEventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] event in
             guard let self, self.isOpen, let panel = self.panel else { return event }
 
-            switch event.type {
-            case .keyDown:
-                // Escape (keyCode 53) closes the panel if it is currently key and no menu is tracking.
-                if event.keyCode == 53,
-                   event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
-                   panel.isKeyWindow {
+            if let eventWindow = event.window {
+                if eventWindow === panel, !self.isOnGlass(event.locationInWindow, in: panel) {
+                    // The window is larger than the glass (shadow margin, and briefly
+                    // taller while content settles). A click there is a click outside.
                     self.dismiss()
+                    // This event is addressed to the panel we just hid.
                     return nil
                 }
-                return event
-
-            case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-                if let eventWindow = event.window {
-                    if eventWindow === panel, !self.isOnGlass(event.locationInWindow, in: panel) {
-                        // The window is larger than the glass (shadow margin, and briefly
-                        // taller while content settles). A click there is a click outside.
-                        self.dismiss()
-                        // This event is addressed to the panel we just hid.
-                        return nil
-                    }
-                    if self.isOwnedByPanel(eventWindow, panel: panel) {
-                        return event
-                    }
+                if self.isOwnedByPanel(eventWindow, panel: panel) {
+                    return event
                 }
-                self.dismiss()
-                return event
-
-            default:
-                return event
             }
+            self.dismiss()
+            return event
         }
 
         let wsCenter = NSWorkspace.shared.notificationCenter
