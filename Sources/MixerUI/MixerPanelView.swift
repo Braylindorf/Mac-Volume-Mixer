@@ -8,8 +8,8 @@ import SwiftUI
 /// that follows its content up to a maximum (it scrolls past that). The shell sizes the
 /// window to fit and never imposes a size.
 ///
-/// Structure: two Liquid Glass bodies in one `GlassEffectContainer` — system output on top,
-/// apps below — floating over the desktop. Everything inside them is content (vibrant text,
+/// Structure: two clear Liquid Glass bodies in one `GlassEffectContainer` — system output on
+/// top, apps below — floating over the desktop. Everything inside them is content (vibrant text,
 /// tracks, meters), not more glass; the only glass inside is a slider knob while it is held,
 /// which lifts into a lens over its track.
 public struct MixerPanelView: View {
@@ -118,17 +118,21 @@ private struct WindowReader: NSViewRepresentable {
 }
 
 private extension View {
-    /// A glass body. Reduce Transparency swaps glass for an opaque window surface; Increase
-    /// Contrast adds a defining edge.
+    /// A glass body: clear glass, so the desktop reads through it as it does through Control
+    /// Center (`.regular` frosts it into a flat wash), with a light dimming tint that keeps
+    /// text legible over busy backdrops (`Palette.glassDim`). Increase Contrast falls back to
+    /// the frosted `.regular` and adds a defining edge; Reduce Transparency swaps glass for an
+    /// opaque window surface.
     func surface(reduceTransparency: Bool, increasedContrast: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.cardRadius, style: .continuous)
+        let glass: Glass = reduceTransparency ? .identity : (increasedContrast ? .regular : .clear.tint(Palette.glassDim))
         return self
             .background {
                 if reduceTransparency {
                     shape.fill(Color(nsColor: .windowBackgroundColor))
                 }
             }
-            .glassEffect(reduceTransparency ? .identity : .regular, in: shape)
+            .glassEffect(glass, in: shape)
             .overlay {
                 if increasedContrast {
                     shape.strokeBorder(.primary.opacity(0.45), lineWidth: 1)
@@ -289,6 +293,8 @@ private struct IdleDisclosure: View {
     let ids: [AudioSource.ID]
     let nothingAbove: Bool
     @Environment(\.motion) private var motion
+    /// The app rows' icon column, so the stacked icons and the label line up with them.
+    @ScaledMetric(relativeTo: .body) private var iconSize = Metrics.iconSize
 
     var body: some View {
         let expanded = store.showsIdle
@@ -297,7 +303,7 @@ private struct IdleDisclosure: View {
         } label: {
             HStack(spacing: Metrics.iconGap) {
                 IconStack(icons: ids.prefix(3).compactMap { store.rows[$0]?.icon })
-                    .frame(width: Metrics.iconSize, alignment: .leading)
+                    .frame(width: iconSize)
                 Text(label)
                     .font(.body)
                     .foregroundStyle(.secondary)
@@ -306,6 +312,8 @@ private struct IdleDisclosure: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(expanded ? 180 : 0))
+                    // Centred in the mute button's column, like the rows' trailing controls.
+                    .frame(width: Metrics.buttonSize)
             }
             .frame(minHeight: 34)
         }

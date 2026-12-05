@@ -45,6 +45,10 @@ enum Palette {
     static let boost = Color.orange
     static let boostNS = NSColor.systemOrange
     static let warning = Color.orange
+    /// The dimming layer inside the panel's clear glass. Clear glass barely blurs, so over a
+    /// bright, busy backdrop its text would wash out; this window-colored wash keeps it
+    /// legible while the desktop still reads through. Adapts to light and dark.
+    static let glassDim = Color(nsColor: .windowBackgroundColor).opacity(0.35)
 }
 
 /// Motion tokens. Every animation in the panel comes from here, so Reduce Motion is honored
